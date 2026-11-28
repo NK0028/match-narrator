@@ -247,3 +247,4 @@ def test_live_api_streams_and_replays(monkeypatch, tmp_path):
     assert v.status_code == 206 and len(v.content) == 10
     assert c.get("/api/live/live-nope/video").status_code == 404
     assert c.post("/api/live", files={"video": ("m.txt", b"x", "text/plain")}).status_code == 400
+

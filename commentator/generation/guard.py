@@ -9,20 +9,26 @@ import re
 
 # Keyword -> event types that license the keyword.
 KEYWORDS: dict[str, set[str]] = {
-    r"\bgoal\b|\bscores?\b|\bscored\b|\bnet\b|\bit'?s in\b|\bequali[sz]": {"goal"},
+    r"\bgoal\b|\bscores?\b|\bscored\b|\bnet\b|\bit'?s in\b|\bequali[sz]": {"goal", "disallowed", "celebration"},
+    r"\bruled out\b|\bchalked off\b|\breview\b|\bwon'?t stand\b|\bdoesn'?t count\b": {"disallowed"},
+    r"\blead\b|\ball square\b|\bas it stands\b|\bin control at\b": {"goal", "disallowed", "score", "full_time", "half_time"},
+    r"\bfull time\b|\bfinal whistle\b|\ball over\b": {"full_time"},
+    r"\bhalf time\b|\bthe break\b": {"half_time"},
+    r"\binjur|\bhurt\b|\btreatment\b|\bdown and\b": {"injury"},
+    r"\bnearly\b|\bso close\b|\binches\b|\boff target\b": {"chance", "shot"},
     r"\bpenalty\b|\bspot\b": {"penalty"},
     r"\bred card\b|\bsent off\b|\bdown to ten\b|\bdismiss": {"red_card"},
     r"\byellow\b|\bbooked\b|\bbooking\b|\bcaution": {"card", "red_card"},
     r"\bcorner\b": {"corner"},
     r"\boffside\b|\bflag\b": {"offside"},
-    r"\bsubstitut|\bcomes on\b|\bcomes off\b|\bchange for\b": {"substitution"},
-    r"\bkick-?off\b|\bunder ?way\b": {"kickoff", "goal"},
-    r"\bshot\b|\bstrike\b|\bshoots?\b|\blets fly\b|\bsave[sd]?\b|\bkeeper\b": {"shot", "goal", "penalty"},
+    r"\bsubstitut|\bcomes on\b|\bcomes off\b|\bchange for\b|\bfresh legs\b": {"substitution"},
+    r"\bkick-?off\b|\bunder ?way\b": {"kickoff", "goal", "intro"},
+    r"\bshot\b|\bstrike\b|\bshoots?\b|\blets fly\b|\bsave[sd]?\b|\bkeeper\b|\bgoalkeep": {"shot", "goal", "penalty", "save", "chance"},
     r"\bfoul\b|\bwhistle\b": {"foul", "free_kick", "card", "red_card", "penalty", "offside"},
     r"\bfree[- ]kick\b|\bset piece\b": {"free_kick", "foul", "card", "red_card"},
     # live play-by-play moments
     r"\bwins? (it|the ball)\b|\bwon back\b|\bintercept|\bturn(ed|s)? over\b|\bgive[sn]? it away\b|\bpounce|\bsteal": {"turnover"},
-    r"\bcrowd\b|\broar|\bfans\b|\bstands\b|\bon their feet\b": {"roar", "goal"},
+    r"\bcrowd\b|\broar|\bfans\b|\bthe stands\b|\bon their feet\b": {"roar", "goal", "celebration"},
     r"\bpercent\b|%": {"stats"},
 }
 

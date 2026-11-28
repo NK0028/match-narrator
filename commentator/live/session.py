@@ -15,11 +15,16 @@ import time
 from ..generation import llm as llm_mod
 from ..schema import CommentaryTrack, Event, MatchInfo
 from .analyzer import PlayAnalyzer
-from .audio import Excitement
+from .audio import Excitement, load_mono
+from . import broadcast as bc
 from .director import Director
 from .moments import MomentDetector
 
 log = logging.getLogger(__name__)
+
+# The broadcaster's commentary must be transcribed this far ahead of the analysis: a goal is
+# often only called "a goal" 20-35 s after the shout, during the replay.
+LOOKAHEAD_S = 45.0
 
 # Big events from the raw-video spotter must be confirmed by a crowd roar (z) within ±8 s.
 ROAR_CONFIRM = {"goal": 2.0, "penalty": 1.5, "red_card": 1.0}
@@ -37,12 +42,15 @@ def video_duration(video: str) -> float:
 class LiveSession:
     def __init__(self, sid: str, video: str, out_dir: str, match: MatchInfo | None = None,
                  language: str = "en", tracker=None, use_llm: bool | None = None,
-                 excitement: Excitement | None = None, voice: bool = True):
+                 excitement: Excitement | None = None, voice: bool = True, use_broadcast: bool | None = None):
         self.sid, self.video, self.out_dir = sid, video, out_dir
         self.match = match or MatchInfo(language=language)
         self.language, self.tracker, self.voice = language, tracker, voice
         self.use_llm = llm_mod.available() if use_llm is None else use_llm
         self._excitement = excitement
+        # transcribe the broadcaster's commentary for names / goals / score (None = when Whisper is installed)
+        self.use_broadcast = bc.whisper_available() if use_broadcast is None else use_broadcast
+        self._alias: dict[str, str] = {}
         self.status = "queued"
         self.error: str | None = None
         self.duration = 0.0
@@ -53,6 +61,9 @@ class LiveSession:
         self.stats: dict = {}
         self.kits: list[str] = []
         self.perf: dict = {}
+        self.match_facts: dict = {}  # teams / score / kit->team, from the broadcaster's commentary
+        self._facts: bc.BroadcastFacts | None = None
+        self._transcriber: bc.Transcriber | None = None
         self.cond = threading.Condition()
         self.thread: threading.Thread | None = None
 
@@ -68,7 +79,7 @@ class LiveSession:
                     "duration": self.duration, "processed_t": round(self.processed_t, 2),
                     "ready_t": round(self.ready_t, 2), "kits": self.kits, "stats": self.stats,
                     "n_lines": len(self.lines), "lines": [ln.model_dump() for ln in self.lines[since:]],
-                    "perf": self.perf}
+                    "perf": self.perf, "match": self.match_facts}
 
     # ---- worker --------------------------------------------------------------------
     def _publish(self, lines, processed_t: float, director: Director, detector: MomentDetector) -> None:
@@ -80,6 +91,10 @@ class LiveSession:
             self.ready_t = min([processed_t] + pend)
             self.stats = detector.stats.as_dict()
             self.kits = sorted(detector.kits)
+            f = self._facts
+            if f is not None and f.teams:
+                self.match_facts = {"teams": f.teams, "score": f.score_at(processed_t), "kit_teams": self._alias,
+                                    "transcript": "done" if self._transcriber.finished else "running"}
             self.cond.notify_all()
 
     def _run(self) -> None:
@@ -87,8 +102,18 @@ class LiveSession:
         try:
             self.status = "running"
             self.duration = video_duration(self.video)
-            exc = self._excitement or Excitement.from_video(self.video)
+            samples = None
+            if self._excitement is None or self.use_broadcast:
+                samples = load_mono(self.video)
+            exc = self._excitement or (Excitement.from_samples(samples) if samples is not None
+                                       else Excitement.from_video(self.video))
             roars = exc.peaks()
+            tr = None
+            if self.use_broadcast and samples is not None:
+                cache = os.path.join(os.path.dirname(os.path.abspath(self.out_dir)), "_transcripts")
+                tr = self._transcriber = bc.Transcriber(self.video, samples, cache_dir=cache,
+                                                        language=self.language if self.language == "en" else "en").start()
+            n_segs, said = -1, set()
             detector = MomentDetector(roars=roars)
             llm = None
             if self.use_llm:
@@ -96,7 +121,15 @@ class LiveSession:
                     llm = llm_mod.LiveColour()
                 except Exception as e:
                     log.warning("live LLM disabled: %s", e)
-            director = Director(self.language, llm=llm, stats_fn=detector.filler_event)
+            def filler(t: float):
+                ev = (self._celebration_filler(t) or self._score_filler(t) or detector.filler_event(t)
+                      or self._name_filler(t))
+                return self._rename(ev) if ev is not None else None
+
+            def copy_check(text: str, t: float) -> bool:
+                return bool(tr and bc.copies(text, tr.segments, t))
+
+            director = Director(self.language, llm=llm, stats_fn=filler, copy_check=copy_check)
             spotter = _ChunkSpotter(self.video, exc) if _ChunkSpotter.enabled() else None
             analyzer = PlayAnalyzer(tracker=self.tracker)
             last_pub = 0.0
@@ -107,9 +140,25 @@ class LiveSession:
                     counts["wide"] += 1
                     counts["ball_wide"] += st.ball_xy is not None
                     counts["holder"] += st.holder is not None
-                moments = detector.feed(st)
+                moments = [self._rename(m) for m in detector.feed(st)]
                 if spotter:
                     moments += spotter.until(st.t)
+                if tr is not None:
+                    tr.wait_until(min(self.duration, st.t + LOOKAHEAD_S))
+                    if len(tr.segments) != n_segs:  # cheap: re-extract as the transcript grows
+                        n_segs = len(tr.segments)
+                        self._facts = bc.extract(list(tr.segments), home=self.match.home, away=self.match.away)
+                    if len(detector.kits) == 2 and self._facts.teams and set(self._alias) != detector.kits:
+                        self._alias = bc.map_kits(sorted(detector.kits), self._facts.teams)  # kits can be refitted
+                    goals = [g.t for g in self._facts.goals]
+                    # the crowd roar at a goal is the goal: say the goal, not "listen to that crowd"
+                    moments = [m for m in moments if not (m.event == "roar" and any(abs(m.t - g) < 20 for g in goals))]
+                    for e in self._facts.events:
+                        k = (e.event, e.t)
+                        if e.t <= st.t and k not in said:
+                            said.add(k)
+                            if st.t - e.t <= 3.0:  # found too late (transcript caught up): live means now
+                                moments.append(e)
                 director.push(moments)
                 director.advance(st.t)
                 lines = director.collect()
@@ -130,7 +179,8 @@ class LiveSession:
                          "llm_latency_p50": _pct(llm.latencies, 50) if llm else None,
                          "llm_latency_p95": _pct(llm.latencies, 95) if llm else None,
                          "llm_late": director.llm_late, "llm_rejected": len(director.rejected),
-                         "roars": len(roars), **counts,
+                         "roars": len(roars), **counts, "lines_copied_rejected": director.copied,
+                         "broadcast": self._broadcast_perf(),
                          "ball_rate_wide": round(counts["ball_wide"] / counts["wide"], 3) if counts["wide"] else None,
                          "holder_rate_wide": round(counts["holder"] / counts["wide"], 3) if counts["wide"] else None}
             with self.cond:
@@ -145,6 +195,71 @@ class LiveSession:
             with self.cond:
                 self.status, self.error = "error", str(e)
                 self.cond.notify_all()
+
+    # ---- broadcast commentary helpers -----------------------------------------------------
+    def _rename(self, ev: Event) -> Event:
+        """Tracked kit colour -> team name, once the broadcaster has told us who is who."""
+        a = self._alias
+        if not a or ev.meta.get("src") == "broadcast":
+            return ev
+        meta = dict(ev.meta)
+        if ev.event == "stats":  # the tracker's possession % is unvalidated: don't pin it on a named team
+            meta.pop("possession_pct", None)
+            meta.pop("passes", None)
+            return ev.model_copy(update={"team": None, "meta": meta})
+        if meta.get("opponent") in a:
+            meta["opponent"] = a[meta["opponent"]]
+        return ev.model_copy(update={"team": a.get(ev.team, ev.team), "meta": meta})
+
+    def _score_filler(self, t: float) -> Event | None:
+        f = self._facts
+        if f is None or len(f.teams) != 2 or not f.goals or t < f.goals[0].t + 20:
+            return None
+        if t - getattr(self, "_last_score_fill", -1e9) < 45:
+            return None
+        self._last_score_fill = t
+        sc = f.score_at(t)
+        a, b = sc.get(f.teams[0], 0), sc.get(f.teams[1], 0)
+        leader = None if a == b else (f.teams[0] if a > b else f.teams[1])
+        return Event(event="score", t=t, confidence=0.8, meta={
+            "src": "broadcast", "home": f.teams[0], "away": f.teams[1], "home_goals": a, "away_goals": b,
+            "score": f"{a}-{b}", "leader": leader})
+
+    def _celebration_filler(self, t: float) -> Event | None:
+        """Just after a goal the pictures are celebrations and replays: talk about the goal."""
+        f = self._facts
+        g = next((g for g in reversed(f.goals) if g.t + 4 <= t <= g.t + 30), None) if f else None
+        if g is None or not g.team or g.disallowed_t is not None:
+            return None
+        n = getattr(self, "_celebrated", {}).get(g.t, 0)
+        if n >= 2:
+            return None
+        self._celebrated = {**getattr(self, "_celebrated", {}), g.t: n + 1}
+        return Event(event="celebration", t=t, team=g.team, player=g.player, confidence=0.8, meta={"src": "broadcast"})
+
+    def _name_filler(self, t: float) -> Event | None:
+        """A player the broadcaster has just mentioned (during close-ups and lulls)."""
+        f = self._facts
+        if f is None:
+            return None
+        last = getattr(self, "_last_name_fill", {})
+        recent = [e for e in f.events if e.player and t - 15 <= e.t <= t and t - last.get(e.player, -1e9) > 20]
+        if not recent:
+            return None
+        p = recent[-1].player
+        last[p] = t
+        self._last_name_fill = last
+        return Event(event="player", t=t, player=p, team=f.player_team.get(p.split()[-1]), confidence=0.6,
+                     meta={"src": "broadcast"})
+
+    def _broadcast_perf(self) -> dict | None:
+        tr, f = self._transcriber, self._facts
+        if tr is None:
+            return None
+        return {"segments": len(tr.segments), "error": tr.error, "teams": f.teams if f else [],
+                "goals": len(f.goals) if f else 0,
+                "disallowed": sum(g.disallowed_t is not None for g in f.goals) if f else 0,
+                "names": sorted(set(f.names.values())) if f else []}
 
     def _write_track(self) -> None:
         from ..tts.engine import to_vtt

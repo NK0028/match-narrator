@@ -82,9 +82,17 @@ export type LiveStats = {
   longest_chain?: number;
 };
 
+/** From the broadcaster's own commentary, when the video has it (empty otherwise). */
+export type MatchFacts = {
+  teams?: string[];
+  score?: Record<string, number>;
+  kit_teams?: Record<string, string>;
+  transcript?: string;
+};
+
 export type LiveHandlers = {
   line: (l: Line) => void;
-  progress: (p: { ready_t: number; duration: number; status: string; kits: string[] }) => void;
+  progress: (p: { ready_t: number; duration: number; status: string; kits: string[]; match?: MatchFacts }) => void;
   stats: (s: LiveStats) => void;
   done: (d: { clip_id: string; perf: Record<string, unknown> }) => void;
   error: (msg: string) => void;

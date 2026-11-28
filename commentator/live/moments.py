@@ -161,7 +161,9 @@ class MomentDetector:
     def stats_event(self, t: float) -> Event:
         pct = self.stats.possession_pct()
         lead = max(pct, key=pct.get) if pct else None
-        enough = sum(self.stats.possession_s.values()) >= 60.0  # no "100 percent" after 5 seconds
+        # no "100 percent" after 5 seconds, or when one kit has barely been seen (e.g. just refitted)
+        enough = (sum(self.stats.possession_s.values()) >= 60.0 and len(pct) == 2
+                  and min(self.stats.possession_s.values()) >= 15.0 and max(pct.values()) <= 85)
         passes = self.stats.passes.get(lead) if lead else None
         return self._ev("stats", t, lead if enough else None, conf=1.0,
                         possession_pct=pct[lead] if lead and enough else None,
@@ -175,7 +177,7 @@ class MomentDetector:
             return self.stats_event(t)
         recent = self._last_t is not None and self._last_t - self._last_seen <= 4.0
         if self._view == "close_up":
-            if t - self._last_closeup < 6.0:
+            if t - self._last_closeup < 5.0:
                 return None  # replays / celebrations: don't repeat "a closer look" every few seconds
             self._last_closeup = t
             return self._ev("close_up", t, None, conf=0.5)
