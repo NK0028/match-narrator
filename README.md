@@ -139,6 +139,41 @@ YOLO's input size mattered most: at 640 px the ball is found in about 5% of wide
 Measure it on your own clip: `python eval/live_eval.py match.mp4`. It writes `eval/live_metrics.json` (speed,
 speech coverage, gaps, Claude latency, ball-detection rate) and a 30-line `eval/live_spotcheck.csv`.
 
+#### Using the video's own commentary (names, goals, score)
+The tracker can't tell who a player is or that a goal went in, but a broadcast's own commentary says so.
+When the video has a commentary track, `commentator/live/broadcast.py` transcribes it on the Mac
+(`mlx-whisper`, whisper-small, about 17× real time, kept 45 s ahead of the analysis) and pulls out, with plain rules:
+- teams, and which tracked kit belongs to which team
+- player names, with Whisper's spellings grouped
+- goals, with scorer, team and running score
+- goals overturned on review
+- saves, near misses, cards, corners, injuries, full time
+- "player on the ball" when the commentator calls a name
+
+Our commentator says these facts **in its own words**: a line is rejected if it repeats four words in a row from
+the broadcaster. Every line still has to pass the grounding guard. The transcript stays on the machine
+(`outputs/`, git-ignored).
+
+On the same 11.7-minute highlights clip, templates only:
+
+| | before | with the commentary track |
+|---|---|---|
+| Goals called (of 5, plus 1 ruled out) | 0 | **5 + the disallowed one**, scorer named in 4 of 5 (the 5th was an own goal the commentator didn't name) |
+| Running score / final score | none | correct throughout, 5-0 at full time |
+| Lines naming a player | 0% | 21.5% |
+| Generic camera / "state of play" filler | 60% of lines | 28.5% |
+| Silence between lines: p95 / max | 5.3 s / 5.4 s | 5.3 s / 5.6 s |
+| Overlapping lines | 0 | 0 |
+| Analysis speed | 1.5× real time | 1.8× real time |
+
+Limits:
+- It needs a commentary track in English: a clean feed or crowd-only audio gives no names.
+- Names are spelt the way Whisper hears them ("Rafael Leal" for Leão).
+- The rules are tuned on English TV commentary and on one clip plus synthetic tests, so expect misses on other
+  commentary styles.
+- Once real team names are known, the tracker's possession % is no longer spoken, because it has never been
+  checked against real data.
+
 Live-mode limits:
 - With no pitch homography, direction is screen-relative ("play swings left"), not pitch zones.
 - Possession is a nearest-player heuristic that gets noisy when the ball is hidden or tiny, and in highlights full of cuts.
@@ -168,6 +203,8 @@ Live-mode limits:
 | `COMMENTARY_LIVE_MODEL` | `claude-haiku-5-5` | Claude model for live play-by-play lines |
 | `YOLO_IMGSZ` | `1280` in live mode (`640` elsewhere) | detector input size; at 640 the ball is found in ~5% of wide 1080p frames |
 | `LIVE_SAMPLE_FPS` | `4` | frames analysed per second in live mode |
+| `LIVE_TRANSCRIBE` | `1` | `0` ignores the video's own commentary track |
+| `WHISPER_MODEL` | `mlx-community/whisper-small-mlx` | speech model for that transcript |
 | `LIVE_SPOTTER` | unset | `1` runs the SoccerNet spotter on raw video in live mode (needs the PCA files) |
 
 ## Known limitations (v1 scope)

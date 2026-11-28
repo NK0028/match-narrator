@@ -232,12 +232,13 @@ def live_stream(sid: str, since: int = 0):
                 lines = sess.lines[sent:]
                 ready, status, stats = sess.ready_t, sess.status, sess.stats
                 dur, kits, err, perf = sess.duration, sess.kits, sess.error, sess.perf
+                match = getattr(sess, "match_facts", {})
             for ln in lines:
                 yield f"event: line\ndata: {ln.model_dump_json()}\n\n"
             sent += len(lines)
             if ready != last_ready:
                 last_ready = ready
-                yield f"event: progress\ndata: {json.dumps({'ready_t': ready, 'duration': dur, 'status': status, 'kits': kits})}\n\n"
+                yield f"event: progress\ndata: {json.dumps({'ready_t': ready, 'duration': dur, 'status': status, 'kits': kits, 'match': match})}\n\n"
             if stats != last_stats:
                 last_stats = stats
                 yield f"event: stats\ndata: {json.dumps(stats)}\n\n"

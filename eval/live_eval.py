@@ -26,6 +26,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("video")
     ap.add_argument("--no-llm", action="store_true")
+    ap.add_argument("--no-broadcast", action="store_true", help="ignore the video's own commentary track")
     ap.add_argument("--imgsz", type=int, default=None, help="YOLO input size (live default 1280; 640 misses most balls)")
     ap.add_argument("--lang", default="en")
     ap.add_argument("--out", default="outputs/clips/live-eval")
@@ -34,7 +35,8 @@ def main() -> None:
     if a.imgsz:
         os.environ["YOLO_IMGSZ"] = str(a.imgsz)
 
-    s = LiveSession("live-eval", a.video, a.out, language=a.lang, use_llm=not a.no_llm, voice=False)
+    s = LiveSession("live-eval", a.video, a.out, language=a.lang, use_llm=not a.no_llm, voice=False,
+                    use_broadcast=False if a.no_broadcast else None)
     t0 = time.time()
     s.start()
     while s.thread.is_alive():
@@ -52,6 +54,9 @@ def main() -> None:
     by_type: dict[str, int] = {}
     for ln in L:
         by_type[ln.event] = by_type.get(ln.event, 0) + 1
+    named = sum(bool(s.events[ln.event_index].player) and s.events[ln.event_index].player.split()[-1] in ln.text
+                for ln in L)
+    generic = sum(ln.event in ("close_up", "play") for ln in L)
     metrics = {
         "video": a.label or os.path.basename(a.video), "duration_s": round(dur, 1), "lines": len(L),
         "lines_per_minute": round(per_min, 1),
@@ -59,7 +64,10 @@ def main() -> None:
         "gap_p50_s": round(float(np.percentile(gaps, 50)), 2), "gap_p95_s": round(float(np.percentile(gaps, 95)), 2),
         "gap_max_s": round(max(gaps), 2), "overlaps": sum(g < -1e-6 for g in gaps),
         "llm_lines_pct": round(100 * sum(ln.source == "llm" for ln in L) / max(1, len(L)), 1),
-        "by_type": by_type, "kits": s.kits, "match_stats": s.stats, **s.perf,
+        "named_lines_pct": round(100 * named / max(1, len(L)), 1),
+        "generic_filler_pct": round(100 * generic / max(1, len(L)), 1),
+        "goal_lines": [f"{int(ln.t // 60):02d}:{ln.t % 60:04.1f} {ln.text}" for ln in L if ln.event in ("goal", "disallowed")],
+        "by_type": by_type, "match": s.match_facts, "kits": s.kits, "match_stats": s.stats, **s.perf,
     }
     os.makedirs("eval", exist_ok=True)
     with open("eval/live_metrics.json", "w") as f:

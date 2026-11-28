@@ -41,11 +41,14 @@ class _Pending:
 class Director:
     def __init__(self, language: str = "en", llm=None, deadline_s: float = 3.0, stale_s: float = 3.0,
                  fill_s: float = 3.5, fill_every_s: float = 6.0, gap_s: float = 0.4, seed: int = 0,
-                 stats_fn: Callable[[float], Event] | None = None):
+                 stats_fn: Callable[[float], Event] | None = None,
+                 copy_check: Callable[[str, float], bool] | None = None):
         self.language, self.llm, self.deadline_s = language, llm, deadline_s
         self.stale_s, self.fill_s, self.gap_s, self.seed = stale_s, fill_s, gap_s, seed
         self.fill_every_s = fill_every_s
         self.stats_fn = stats_fn
+        self.copy_check = copy_check  # True = the line repeats the broadcaster's words; pick another
+        self.copied = 0
         self.queue: list[Event] = []
         self.events: list[Event] = []  # everything narrated (grounding links)
         self.pending: list[_Pending] = []
@@ -66,9 +69,16 @@ class Director:
 
     def _template(self, ev: Event) -> str:
         avoid = set(self.recent[-6:])
-        if ev.event in LIVE_TYPES:
-            return render_live(ev, self.n, self.language, self.seed, avoid)
-        return render(ev, self.n, self.language, self.seed)
+        if ev.event not in LIVE_TYPES and ev.meta.get("src") != "broadcast":
+            return render(ev, self.n, self.language, self.seed)
+        text = render_live(ev, self.n, self.language, self.seed, avoid)
+        for _ in range(6):  # say it in our own words, never the broadcaster's
+            if not (self.copy_check and self.copy_check(text, ev.t)):
+                break
+            self.copied += 1
+            avoid.add(text)
+            text = render_live(ev, self.n + 1, self.language, self.seed + self.copied, avoid)
+        return text
 
     def _say(self, ev: Event, start: float, interrupt: bool = False) -> None:
         text = self._template(ev)
@@ -120,10 +130,11 @@ class Director:
             self._say(ev, max(start, ev.t + 0.3))
         # filler after a silence
         if (self.stats_fn and now - self.free_at >= self.fill_s and now - self._last_filler >= self.fill_every_s):
-            ev = self.stats_fn(self.free_at + 0.5)
+            start = max(self.free_at, now - 0.5)
+            ev = self.stats_fn(start)  # ask about *now*: a fixed time would get the same "no" forever
             if ev is not None:  # None = nothing true to say right now; ask again next tick
                 self._last_filler = now
-                self._say(ev, max(self.free_at, now - 0.5))
+                self._say(ev, start)
 
     def collect(self, force: bool = False) -> list[CommentaryLine]:
         """Finalised lines in order: Claude's text if it arrived in time and is grounded."""
@@ -145,7 +156,9 @@ class Director:
                 except Exception as e:  # pragma: no cover - network
                     log.warning("live LLM failed: %s", e)
                 if cand:
-                    if not is_grounded(cand, p.ev.facts()):
+                    if self.copy_check and self.copy_check(cand, p.ev.t):
+                        self.rejected.append({"event": p.ev.facts(), "text": cand, "why": "copies broadcaster"})
+                    elif not is_grounded(cand, p.ev.facts()):
                         self.rejected.append({"event": p.ev.facts(), "text": cand})
                     elif speech_s(cand) > p.slot_s + 0.8:
                         self.rejected.append({"event": p.ev.facts(), "text": cand, "why": "too long"})

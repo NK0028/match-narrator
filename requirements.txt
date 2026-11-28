@@ -13,6 +13,8 @@ anthropic>=0.75
 # context layer (YOLO + ByteTrack)
 ultralytics>=8.3
 lap>=0.5
+# live mode: transcribe a video's own commentary for names / goals / score (Apple Silicon)
+mlx-whisper>=0.4; sys_platform == "darwin" and platform_machine == "arm64"
 # data + official evaluation
 SoccerNet>=0.2
 # optional extras: easyocr (jersey numbers), TTS (Coqui voice), pyttsx3

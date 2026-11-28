@@ -193,6 +193,42 @@ LIVE_TEMPLATES: dict[str, dict[str, list[str]]] = {
             "Back and forth it goes.", "The game's opening up now.", "Searching for space.",
             "Both sides fighting for every ball.", "A scrappy spell.",
         ],
+        # facts from the broadcaster's commentary (commentator/live/broadcast.py), in our own words
+        "intro": ["{home} against {away}, and here we go.", "It's {home} versus {away}.",
+                  "{home} take on {away} today. Let's see how this unfolds."],
+        "goal": [
+            "GOAL! {player} scores for {team}! {scoreline}", "It's in! {player} finds the net! {scoreline}",
+            "{player}! That's a goal for {team}! {scoreline}", "GOAL! {team} strike through {player}! {scoreline}",
+            "GOAL! {team} have scored! {scoreline}", "It's in for {team}! {scoreline}", "{team} score! {scoreline}",
+            "GOAL! {player} with the finish!", "GOAL! It's in!", "It's in! What a moment!",
+        ],
+        "disallowed": ["Hold on, it's been ruled out! {scoreline}", "No goal! It won't stand after the review. {scoreline}",
+                       "Chalked off! The goal doesn't count. {scoreline}", "Ruled out on review. No goal."],
+        "save": ["Superb stop from the keeper!", "Saved! Big hands from the goalkeeper.", "{player} keeps it out!",
+                 "Brilliant goalkeeping!", "Kept out, and the keeper earns his money.", "The keeper comes to the rescue!"],
+        "chance": ["So close!", "Inches away!", "{player} nearly had it!", "That was a real chance!",
+                   "Just off target!", "{team} so close there!", "Oh, that was nearly it!", "Agonisingly close!"],
+        "card": ["Yellow card shown.", "{player} goes into the book.", "The referee reaches for a yellow.",
+                 "A booking there."],
+        "red_card": ["Red card! {player} is off!", "Sent off! Down to ten.", "Red card, and he has to go!"],
+        "penalty": ["Penalty! The referee points to the spot!", "It's a penalty!"],
+        "corner": ["{team} win a corner.", "It's behind for a corner.", "A corner to come here.", "Corner kick."],
+        "free_kick": ["Set piece opportunity here.", "{team} with a free kick.", "Free kick, and a chance to load the box."],
+        "injury": ["A player's down and needs treatment.", "{player} looks hurt.", "Treatment needed on the pitch here.",
+                   "Concern here, someone's down."],
+        "substitution": ["A change is on the way.", "Substitution for {team}.", "Fresh legs coming on."],
+        "player": ["{player} on the ball.", "Here's {surname}.", "{surname} again.", "{surname} gets involved.",
+                   "Now {surname}.", "{surname} with it.", "{surname} looking for an opening.",
+                   "{surname} picks it up.", "Over to {surname}.", "{surname} in the thick of it.",
+                   "{surname} for {team}.", "{team} work it to {surname}."],
+        "full_time": ["That's full time! {home} {home_goals}, {away} {away_goals}.",
+                      "The final whistle goes. {scoreline}", "It's all over. {home} {home_goals}, {away} {away_goals}."],
+        "half_time": ["Half time. {scoreline}", "That's the break. {home} {home_goals}, {away} {away_goals}."],
+        "celebration": ["{surname} wheels away to celebrate.", "Here's another look at the {surname} goal.",
+                        "{team} players mob {surname}.", "The {team} fans are loving this.",
+                        "Celebrations for {team}.", "Let's see that again.", "A goal worth watching twice."],
+        "score": ["{scoreline}", "{home} {home_goals}, {away} {away_goals} as it stands.",
+                  "As it stands, {scoreline_lc}", "Still {lead_score} to {leader}.", "{leader} in control at {lead_score}."],
     },
     "ur": {
         "pass": ["{team} گیند گھما رہے ہیں۔", "خوبصورت پاس، {team}۔", "{team} کے مسلسل {chain} پاس۔", "گیند آگے بڑھائی گئی۔"],
@@ -204,11 +240,42 @@ LIVE_TEMPLATES: dict[str, dict[str, list[str]]] = {
         "close_up": ["ایک قریبی منظر۔", "کھیل میں ایک وقفہ۔"],
         "stats": ["{team} کے پاس {possession_pct} فیصد گیند رہی ہے۔", "ابھی بہت کھیل باقی ہے۔"],
         "play": ["{team} گیند اپنے پاس رکھے ہوئے ہیں۔", "کھیل جاری ہے۔", "جگہ کی تلاش جاری ہے۔", "دونوں ٹیمیں ہر گیند کے لیے لڑ رہی ہیں۔"],
+        "intro": ["{home} بمقابلہ {away}، کھیل شروع۔"],
+        "goal": ["گول! {player} نے {team} کے لیے گول کر دیا! {score}", "گول! {team} نے گول کر دیا! {score}", "گول!"],
+        "disallowed": ["گول مسترد کر دیا گیا!"],
+        "save": ["زبردست بچاؤ!", "گول کیپر نے گیند روک لی!"],
+        "chance": ["بہت قریب!", "یہ تو گول ہوتے ہوتے رہ گیا!"],
+        "player": ["گیند {player} کے پاس۔", "اب {player}۔"],
+        "full_time": ["کھیل ختم! {home} {home_goals}، {away} {away_goals}۔"],
+        "score": ["{home} {home_goals}، {away} {away_goals}۔"],
     },
 }
 UR_DIRECTION = {"left": "بائیں", "right": "دائیں"}
 
 _FIELD = __import__("re").compile(r"{(\w+)}")
+
+
+def _broadcast_fields(ev: Event, lang: str) -> dict:
+    """Score / name fields for moments taken from the broadcaster's commentary."""
+    m = ev.meta
+    out = {"player": ev.player, "surname": ev.player.split()[-1] if ev.player else None,
+           "home": m.get("home"), "away": m.get("away"), "home_goals": m.get("home_goals"),
+           "away_goals": m.get("away_goals"), "score": m.get("score"), "leader": m.get("leader")}
+    sc = m.get("score")
+    if sc and "-" in str(sc):
+        a, b = (int(x) for x in str(sc).split("-"))
+        out["lead_score"] = f"{max(a, b)}-{min(a, b)}"
+        if lang == "en":
+            if out["leader"]:
+                out["scoreline"] = f"{out['leader']} lead {out['lead_score']}."
+            elif a == b:
+                out["scoreline"] = f"All square at {sc}."
+            if out.get("scoreline"):  # "As it stands, Portugal lead 2-0." / "..., all square at 1-1."
+                sl = out["scoreline"]
+                out["scoreline_lc"] = sl[0].lower() + sl[1:] if sl.startswith("All ") else sl
+    if out["leader"] is None:
+        out["lead_score"] = None
+    return out
 
 
 def render_live(ev: Event, idx: int = 0, lang: str = "en", seed: int = 0, avoid: set[str] | None = None) -> str:
@@ -221,10 +288,17 @@ def render_live(ev: Event, idx: int = 0, lang: str = "en", seed: int = 0, avoid:
         facts["direction"] = UR_DIRECTION.get(facts["direction"], facts["direction"])
     if facts["chain"] is not None and facts["chain"] < 3:
         facts["chain"] = None  # "2 passes in a row" isn't worth saying
+    facts.update(_broadcast_fields(ev, lang))
     have = {k for k, v in facts.items() if v is not None}
     variants = LIVE_TEMPLATES[lang].get(ev.event) or LIVE_TEMPLATES["en"][ev.event]
+    vals = {k: v for k, v in facts.items() if v is not None}
     ok = [v for v in variants if set(_FIELD.findall(v)) <= have]
-    fresh = [v for v in ok if v not in (avoid or set())] or ok
+    # prefer the most specific variants (most measured facts), then ones not said recently
+    best = max((len(set(_FIELD.findall(v))) for v in ok), default=0)
+    if ev.event in ("goal", "disallowed", "full_time", "half_time"):
+        ok = [v for v in ok if len(set(_FIELD.findall(v))) == best] or ok  # say the scorer when we know him
+    cap = lambda x: x[0].upper() + x[1:]  # noqa: E731
+    lines = [cap(v.format(**vals)) for v in ok]
+    fresh = [ln for ln in lines if ln not in (avoid or set())] or lines
     rng = random.Random(f"{seed}-{idx}-{ev.event}-{ev.t}")
-    text = rng.choice(fresh).format(**{k: v for k, v in facts.items() if v is not None})
-    return text[0].upper() + text[1:]
+    return rng.choice(fresh)

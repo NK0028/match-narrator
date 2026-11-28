@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { getLiveSnapshot, Line, LiveStats, openLiveStream, startLive } from "./api";
+import { getLiveSnapshot, Line, LiveStats, MatchFacts, openLiveStream, startLive } from "./api";
 
 const ICON: Record<string, string> = {
   pass: "↗️", possession: "🟢", turnover: "🔄", carry: "🏃", attack: "⚡", roar: "📣", close_up: "🎥",
-  stats: "📊", goal: "⚽", shot: "🎯", corner: "⛳", card: "🟨", red_card: "🟥", penalty: "❗",
+  stats: "📊", score: "📊", goal: "⚽", disallowed: "🚫", save: "🧤", chance: "😮", player: "👟", intro: "🏟️",
+  injury: "🩹", full_time: "🏁", half_time: "⏸️", shot: "🎯", corner: "⛳", card: "🟨", red_card: "🟥", penalty: "❗",
 };
 const fmt = (s: number) => `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 
@@ -34,6 +35,7 @@ export default function LivePlayer({ onFinished }: { onFinished?: (clipId: strin
   const [duration, setDuration] = useState(0);
   const [stats, setStats] = useState<LiveStats | null>(null);
   const [kits, setKits] = useState<string[]>([]);
+  const [match, setMatch] = useState<MatchFacts>({});
   const [perf, setPerf] = useState<Record<string, unknown> | null>(null);
   const [now, setNow] = useState(0);
   const [buffering, setBuffering] = useState(false);
@@ -138,7 +140,7 @@ export default function LivePlayer({ onFinished }: { onFinished?: (clipId: strin
     const connect = () => {
       es = openLiveStream(sid, r.current.lines.length, {
         line: (ln) => setLines((ls) => [...ls, ln]),
-        progress: (p) => { setReadyT(p.ready_t); setDuration(p.duration); setKits(p.kits); if (p.status === "finalizing") setStatus("finalizing"); },
+        progress: (p) => { setReadyT(p.ready_t); setDuration(p.duration); setKits(p.kits); if (p.match) setMatch(p.match); if (p.status === "finalizing") setStatus("finalizing"); },
         stats: setStats,
         done: (d) => { setStatus("done"); setPerf(d.perf); closed = true; es?.close(); onFinished?.(d.clip_id); },
         error: (msg) => { setStatus("error"); setError(msg); closed = true; es?.close(); },
@@ -161,7 +163,7 @@ export default function LivePlayer({ onFinished }: { onFinished?: (clipId: strin
 
   const go = async () => {
     if (!file) return;
-    setError(null); setLines([]); setReadyT(0); setStats(null); setPerf(null); setSid(null);
+    setError(null); setLines([]); setReadyT(0); setStats(null); setPerf(null); setSid(null); setMatch({});
     Object.assign(r.current, { spoken: new Set<number>(), started: false, autoPaused: false, needsClick: false });
     setResumeAt(null);
     const url = URL.createObjectURL(file);
@@ -184,6 +186,9 @@ export default function LivePlayer({ onFinished }: { onFinished?: (clipId: strin
   const pct = (x: number) => `${Math.min(100, (100 * x) / Math.max(duration, 1))}%`;
   const possession = stats?.possession_pct ?? {};
   const shown = kits.length ? kits : Object.keys(possession);
+  const teamOf = (kit: string) => match.kit_teams?.[kit];
+  const label = (kit: string) => (teamOf(kit) ? `${teamOf(kit)} (${kit})` : kit);
+  const teamKit = (team: string) => Object.entries(match.kit_teams ?? {}).find(([, t]) => t === team)?.[0];
 
   return (
     <div className="player live">
@@ -201,6 +206,16 @@ export default function LivePlayer({ onFinished }: { onFinished?: (clipId: strin
         <span className={`livedot ${status}`}>{statusText(status, uploadPct)}</span>
       </div>
       {error && <div className="error">{error}</div>}
+      {match.teams?.length === 2 && (
+        <div className="scoreboard" title="teams and score taken from the broadcast's own commentary">
+          {match.teams.map((t, i) => (
+            <span key={t} className="sb-team">
+              {i === 1 && <b className="sb-score">{match.score?.[match.teams![0]] ?? 0} – {match.score?.[t] ?? 0}</b>}
+              <i className="sb-kit" style={{ background: kitColour(teamKit(t) ?? "") }} />{t}
+            </span>
+          ))}
+        </div>
+      )}
 
       <div className="stage">
         {src ? (
@@ -251,12 +266,12 @@ export default function LivePlayer({ onFinished }: { onFinished?: (clipId: strin
               <div className="possession">
                 {shown.map((k) => (
                   <div key={k} className="pos" style={{ flexGrow: possession[k] ?? 1, background: kitColour(k) }}>
-                    {k} {possession[k] != null ? `${possession[k]}%` : ""}
+                    {teamOf(k) ?? k} {possession[k] != null ? `${possession[k]}%` : ""}
                   </div>
                 ))}
               </div>
               <table className="stats">
-                <thead><tr><th>{shown[0]}</th><th></th><th>{shown[1]}</th></tr></thead>
+                <thead><tr><th>{label(shown[0])}</th><th></th><th>{label(shown[1])}</th></tr></thead>
                 <tbody>
                   <tr><td>{stats?.passes?.[shown[0]] ?? 0}</td><th>passes</th><td>{stats?.passes?.[shown[1]] ?? 0}</td></tr>
                 </tbody>
